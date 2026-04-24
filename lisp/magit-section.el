@@ -337,6 +337,7 @@ but that ship has sailed, thus this option."
 
 (defvar-local magit-section-pre-command-region-p nil)
 (defvar-local magit-section-pre-command-section nil)
+(defvar-local magit-section-pre-command-point nil)
 
 (defvar-local magit-section-highlight-force-update nil)
 (defvar-local magit-section-highlight-overlays nil)
@@ -1728,6 +1729,7 @@ evaluated its BODY.  Admittedly that's a bit of a hack."
   (setq magit-section--refreshed-buffers nil)
   (setq magit-section-pre-command-region-p (region-active-p))
   (setq magit-section-pre-command-section (magit-current-section))
+  (setq magit-section-pre-command-point (point))
   (setq magit-section-focused-sections nil))
 
 (defun magit-section-post-command-hook ()
@@ -1735,6 +1737,31 @@ evaluated its BODY.  Admittedly that's a bit of a hack."
     ;; The command may have used `set-window-buffer' to change
     ;; the window's buffer without changing the current buffer.
     (when (eq (current-buffer) (window-buffer window))
+      ;; A line-motion command that leaves point inside a
+      ;; `cursor-intangible' overlay -- e.g. a collapsed hunk body,
+      ;; whose overlay begins right after the newline of the visible
+      ;; section heading -- would otherwise be fixed up by
+      ;; `cursor-sensor-move-to-tangible' below using a "prefer
+      ;; shorter motion" heuristic, and that heuristic can pick the
+      ;; newline ending the previous visible line.  Point then lands
+      ;; at EOL of the line it came from and the command doesn't
+      ;; move to the next line as expected.  Step point out of the
+      ;; overlay in the direction of motion before the fix-up so the
+      ;; heuristic never sees the intangible position.
+      (when (and (memq this-command
+                       '(next-line previous-line
+                         magit-next-line magit-previous-line))
+                 magit-section-pre-command-point)
+        (let ((curpos (window-point window)))
+          (when (and (/= magit-section-pre-command-point curpos)
+                     (get-char-property curpos 'cursor-intangible))
+            (set-window-point
+             window
+             (if (< magit-section-pre-command-point curpos)
+                 (next-single-char-property-change
+                  curpos 'cursor-intangible nil (point-max))
+               (previous-single-char-property-change
+                curpos 'cursor-intangible nil (point-min)))))))
       (cursor-sensor-move-to-tangible window)
       (when (or magit--context-menu-buffer
                 magit--context-menu-section)

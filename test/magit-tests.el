@@ -36,6 +36,10 @@
   (declare (indent 0) (debug t))
   (let ((dir (make-symbol "dir")))
     `(let ((,dir (file-name-as-directory (make-temp-file "magit-" t)))
+           (process-environment
+            (append (list "GIT_CONFIG_GLOBAL=/dev/null"
+                          "GIT_CONFIG_SYSTEM=/dev/null")
+                    process-environment))
            (magit-git-global-arguments
             (nconc (list "-c" "protocol.file.allow=always")
                    (list "-c" "user.name=\"A U Thor\"")
@@ -486,6 +490,73 @@ Recent commits\n[[:xdigit:]]\\{7,\\} master dummy\\'"
       (should (string-match-p
                "\\`Head:[[:space:]]+master dummy\n\nRecent commits\\'"
                (magit-test-visible-text))))))
+
+(ert-deftest magit-status:long-line-navigation ()
+  "Regression test for magit/magit#5320.
+
+When a staged file has a line longer than `long-line-threshold',
+its collapsed hunk body is hidden via a `cursor-intangible' +
+`invisible' overlay.  `previous-line' from the file3 heading
+should move to the file2 heading; with a buggy `line-move-1' /
+`line-move-to-column', point lands inside file1's hidden hunk body,
+which makes TAB and `magit-stage-file' act on the wrong file.
+
+This test requires a live display because `vertical-motion' depends
+on it to treat the invisible hunk bodies as hidden lines; in batch
+it falls back to logical-line arithmetic and the buggy interactive
+behaviour cannot be reproduced.  Run via \"make test-interactive\"."
+  (skip-unless (not noninteractive))
+  (magit-with-test-repository
+    (with-temp-file "file1.txt" (insert "foo\n"))
+    (with-temp-file "file2.txt" (insert (make-string 100000 ?X)))
+    (with-temp-file "file3.txt" (insert "foo\n"))
+    (magit-git "add" ".")
+    (let ((long-line-threshold 50000))
+      (with-current-buffer (magit-status-setup-buffer)
+        (redisplay t)
+        (goto-char (point-min))
+        (should (re-search-forward "^new file +file3\\.txt" nil t))
+        (beginning-of-line)
+        (with-no-warnings (previous-line))
+        (let ((expected
+               (save-excursion
+                 (goto-char (point-min))
+                 (re-search-forward "^new file +file2\\.txt")
+                 (line-beginning-position))))
+          (should (= (point) expected)))))))
+
+(ert-deftest magit-status:next-line-from-file1-heading ()
+  "`magit-next-line' from the beginning of the file1 heading should
+land at column 0 of the next visible line, not at the end of the same
+line.
+
+The bug only manifests when `this-command' is bound to a line-motion
+command and the pre/post-command hooks run; calling `next-line' as
+a plain Lisp function does not exercise the failing code path."
+  (skip-unless (not noninteractive))
+  (magit-with-test-repository
+    (with-temp-file "file1.txt" (insert "foo\n"))
+    (with-temp-file "file2.txt" (insert (make-string 100000 ?X)))
+    (with-temp-file "file3.txt" (insert "foo\n"))
+    (magit-git "add" ".")
+    (let ((long-line-threshold 50000))
+      (with-current-buffer (magit-status-setup-buffer)
+        (switch-to-buffer (current-buffer))
+        (redisplay t)
+        (goto-char (point-min))
+        (should (re-search-forward "^new file +file1\\.txt" nil t))
+        (beginning-of-line)
+        (let ((before-point (point)))
+          ;; Simulate the command loop: `this-command' bound to
+          ;; `magit-next-line', `magit-section-pre-command-point' set
+          ;; by pre-command-hook, then the command, then
+          ;; post-command-hook runs the cursor-intangible fix-up.
+          (setq this-command 'magit-next-line)
+          (setq magit-section-pre-command-point (point))
+          (magit-next-line 1)
+          (run-hooks 'post-command-hook)
+          (should (/= (point) before-point))
+          (should (= (current-column) 0)))))))
 
 ;;; Utils
 
